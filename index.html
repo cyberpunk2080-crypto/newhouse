@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>A5 殼模型 3D(v3.10)</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#dfe8ee;font-family:sans-serif}
+  #c{width:100%;height:100%;display:block;touch-action:none}
+  #hud{position:fixed;top:10px;left:10px;background:rgba(255,255,255,.85);
+       padding:8px 12px;border-radius:10px;font-size:12px;color:#333;line-height:1.5}
+  #btns{position:fixed;bottom:14px;left:50%;transform:translateX(-50%);display:flex;gap:8px}
+  #btns button{border:0;border-radius:20px;padding:10px 16px;font-size:13px;
+       background:#2c3e50;color:#fff;opacity:.9}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud">A5 殼模型 v3.16<br>拖曳旋轉・雙指/滾輪縮放<br>比例依平面圖磚格推算 ±10cm</div>
+<div id="btns">
+  <button onclick="setView('bird')">鳥瞰</button>
+  <button onclick="setView('top')">俯視</button>
+  <button onclick="setView('lv')">客廳視角</button>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const H=2.8, YMAX=12.0;
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0xdfe8ee);
+const camera=new THREE.PerspectiveCamera(55,innerWidth/innerHeight,0.1,200);
+const renderer=new THREE.WebGLRenderer({canvas:document.getElementById('c'),antialias:true});
+renderer.setSize(innerWidth,innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.shadowMap.enabled=true;
+
+// 燈光
+const amb=new THREE.AmbientLight(0xffffff,0.55); scene.add(amb);
+const sun=new THREE.DirectionalLight(0xfff2dd,0.9);
+sun.position.set(-14,16,6); sun.castShadow=true;
+sun.shadow.mapSize.set(2048,2048);
+sun.shadow.camera.left=-15;sun.shadow.camera.right=15;
+sun.shadow.camera.top=15;sun.shadow.camera.bottom=-15;
+scene.add(sun);
+
+// 材質
+const mWall=new THREE.MeshLambertMaterial({color:0xf2eee6});
+const mStruct=new THREE.MeshLambertMaterial({color:0xd8d2c4});
+const mCol=new THREE.MeshLambertMaterial({color:0x8a8378});
+const mPar=new THREE.MeshLambertMaterial({color:0xcfcac0});
+const mGlass=new THREE.MeshLambertMaterial({color:0x9cc8e0,transparent:true,opacity:0.4});
+const mFrame=new THREE.MeshLambertMaterial({color:0x1a1a1a});
+function tileTex(bg,line,cellM,ox,oy){
+  const cv=document.createElement('canvas'); cv.width=cv.height=128;
+  const c=cv.getContext('2d');
+  c.fillStyle=bg; c.fillRect(0,0,128,128);
+  c.strokeStyle=line; c.lineWidth=3;
+  c.strokeRect(1.5,1.5,125,125);
+  const tx=new THREE.CanvasTexture(cv);
+  tx.wrapS=tx.wrapT=THREE.RepeatWrapping;
+  tx.repeat.set(1/cellM,1/cellM);
+  tx.offset.set(-(((ox||0)/cellM)%1),-(((oy||0)/cellM)%1));
+  tx.anisotropy=8;
+  return tx;
+}
+const mFloorIn=new THREE.MeshLambertMaterial({map:tileTex('#ece2cf','#d3c7ae',0.6,3.85,9.5),side:THREE.DoubleSide}); // 60×60
+const mFloorT =new THREE.MeshLambertMaterial({map:tileTex('#cbc6bb','#a8a297',0.3,0.5,0.8),side:THREE.DoubleSide}); // 30×30
+
+const root=new THREE.Group(); scene.add(root);
+// 座標:平面 (x, yp) → three (x, y=高, z=yp);中心平移之後處理
+function wall(x1,y1,x2,y2,th,h,z0,mat){
+  const dx=x2-x1, dy=y2-y1, len=Math.hypot(dx,dy);
+  if(len===0) return;
+  const g=new THREE.BoxGeometry(len,h,th);
+  const m=new THREE.Mesh(g,mat||mWall);
+  m.position.set((x1+x2)/2,(z0||0)+h/2,(y1+y2)/2);
+  m.rotation.y=-Math.atan2(dy,dx);
+  m.castShadow=m.receiveShadow=true;
+  root.add(m);
+}
+function box(x1,y1,x2,y2,h,z0,mat){
+  const m=new THREE.Mesh(new THREE.BoxGeometry(x2-x1,h,y2-y1),mat);
+  m.position.set((x1+x2)/2,(z0||0)+h/2,(y1+y2)/2);
+  m.castShadow=m.receiveShadow=true;
+  root.add(m);
+}
+
+// ===== v3.10 資料 =====
+const EXT=[[9.4,0.8,9.9,0.8],[11.6,0.8,13.54,0.8],[15.26,0.8,16.8,0.8],
+[16.8,0.8,16.8,1.2],[16.8,2.8,16.8,3.5],[16.8,4.3,16.8,5.3],
+[16.8,6.5,16.8,7.4],[16.8,9.0,16.8,9.5],
+[13.3,9.5,14.2,9.5],[15.8,9.5,16.8,9.5],[13.3,9.5,13.3,9.7],[13.3,10.9,13.3,12.0],
+[8.9,12.0,9.3,12.0],[10.4,12.0,13.3,12.0],[8.9,9.5,8.9,12.0],
+[3.85,9.5,8.9,9.5],[3.85,6.0,3.85,8.3],
+[9.4,0.8,9.4,3.8],[9.4,5.0,9.4,6.0],[8.16,6.0,9.4,6.0],[3.85,6.0,4.68,6.0]];
+const INT=[[12.2,3.3,12.2,5.9],[9.4,5.9,11.3,5.9],
+[13.1,3.3,16.8,3.3],
+[13.1,3.3,13.1,3.8],[13.1,4.6,13.1,5.4],[13.1,6.2,13.1,7.0],
+[13.1,5.0,16.8,5.0],
+[12.2,7.0,12.4,7.0],[13.2,7.0,16.8,7.0],
+[12.2,7.0,12.2,9.5],[12.2,9.5,13.3,9.5],
+[8.9,9.5,9.6,9.5],[10.4,9.5,10.5,9.5],[10.5,9.5,10.5,12.0]];
+const STRUCT=[[9.4,3.3,12.26,3.3]];
+const PARAPET=[[0.5,0.8,9.4,0.8,1.0,'glass'],[0.5,0.8,0.5,7.35,1.8,'wall'],[0.5,7.35,3.85,7.35,1.8,'wall'],[17.2,9.5,17.2,12.0,1.1,'rail'],[13.3,12.0,17.2,12.0,1.1,'rail']];
+const HEADERS=[[3.85,8.3,3.85,9.5,0.22],[4.68,6.0,8.16,6.0,0.22],
+[11.3,5.9,12.2,5.9,0.12],[12.26,3.3,13.1,3.3,0.28],
+[13.1,3.8,13.1,4.6,0.12],[13.1,5.4,13.1,6.2,0.12],
+[12.4,7.0,13.2,7.0,0.12],[9.6,9.5,10.4,9.5,0.12]];
+const WINDOWS=[[9.9,0.8,11.6,0.8,.35,2.35],[13.54,0.8,15.26,0.8,.35,2.35],
+[9.4,3.8,9.4,5.0,.35,2.35],[16.8,1.2,16.8,2.8,.35,2.35],
+[16.8,3.5,16.8,4.3,.9,2.1],[16.8,5.3,16.8,6.5,.35,2.35],
+[16.8,7.4,16.8,9.0,.35,2.35],[14.2,9.5,15.8,9.5,.35,2.35],
+[13.3,9.7,13.3,10.9,0.0,2.1],[9.3,12.0,10.4,12.0,.9,2.1]];
+const SLIDING=[[4.68,6.0,8.16,6.0,3]];
+const COLUMNS=[[16.02,-0.14,17.14,1.02,H],[8.80,0.00,9.76,0.96,H],[0.08,0.04,1.04,1.00,1.8],
+[8.89,6.00,9.51,7.64,H],[16.04,6.54,17.02,7.50,H],[0.10,6.72,1.08,7.70,1.8],[3.76,6.10,4.04,6.40,H]];
+
+EXT.forEach(w=>wall(...w,0.22,H,0,mWall));
+INT.forEach(w=>wall(...w,0.12,H,0,mWall));
+STRUCT.forEach(w=>wall(...w,0.28,H,0,mStruct));
+PARAPET.forEach(w=>{
+  if(w[5]==='glass'){
+    wall(w[0],w[1],w[2],w[3],0.03,w[4],0,mGlass);            // 玻璃欄板
+    wall(w[0],w[1],w[2],w[3],0.05,0.04,w[4]-0.04,mFrame);    // 頂部扶手
+  } else wall(w[0],w[1],w[2],w[3],w[5]==='rail'?0.10:0.20,w[4],0,mPar);
+});
+HEADERS.forEach(w=>wall(w[0],w[1],w[2],w[3],w[4],H-2.1,2.1,mWall));
+COLUMNS.forEach(c=>box(c[0],c[1],c[2],c[3],c[4],0,mCol));
+
+WINDOWS.forEach(w=>{
+  const[x1,y1,x2,y2,sill,top]=w;
+  wall(x1,y1,x2,y2,0.22,sill,0,mWall);          // 窗台矮牆
+  wall(x1,y1,x2,y2,0.22,H-top,top,mWall);        // 楣牆
+  wall(x1,y1,x2,y2,0.03,top-sill,sill,mGlass);   // 玻璃
+  wall(x1,y1,x2,y2,0.07,0.05,sill,mFrame);       // 下框
+  wall(x1,y1,x2,y2,0.07,0.05,top-0.05,mFrame);   // 上框
+  const rz=sill+(top-sill)*0.58;
+  wall(x1,y1,x2,y2,0.07,0.05,rz,mFrame);         // 中橫料
+});
+SLIDING.forEach(s=>{
+  const[x1,y1,x2,y2,n]=s, top=2.7;
+  wall(x1,y1,x2,y2,0.22,H-top,top,mWall);
+  wall(x1,y1,x2,y2,0.03,top,0,mGlass);
+  wall(x1,y1,x2,y2,0.07,0.05,0,mFrame);
+  wall(x1,y1,x2,y2,0.07,0.05,top-0.05,mFrame);
+  for(let i=1;i<n;i++){
+    const t=i/n, mx=x1+(x2-x1)*t, my=y1+(y2-y1)*t;
+    const p=new THREE.Mesh(new THREE.BoxGeometry(0.06,top,0.07),mFrame);
+    p.position.set(mx,top/2,my); root.add(p);
+  }
+});
+
+// 樓板
+function floorPoly(pts,mat,y){
+  const shape=new THREE.Shape(pts.map(p=>new THREE.Vector2(p[0],p[1])));
+  const g=new THREE.ShapeGeometry(shape);
+  const m=new THREE.Mesh(g,mat);
+  m.rotation.x=Math.PI/2; m.position.y=y;
+  m.receiveShadow=true; root.add(m);
+}
+floorPoly([[9.4,0.8],[16.8,0.8],[16.8,9.8],[13.3,9.8],[13.3,12.0],
+[8.9,12.0],[8.9,9.5],[3.85,9.5],[3.85,6.0],[9.4,6.0]],mFloorIn,0.005);
+floorPoly([[0.5,0.8],[9.4,0.8],[9.4,6.0],[3.85,6.0],[3.85,7.35],[0.5,7.35]],mFloorT,-0.03);
+const mFloorB=new THREE.MeshLambertMaterial({map:tileTex('#cbc6bb','#a8a297',0.3,13.3,9.5),side:THREE.DoubleSide});
+floorPoly([[13.3,9.5],[17.2,9.5],[17.2,12.0],[13.3,12.0]],mFloorB,-0.03);
+// 地面
+const ground=new THREE.Mesh(new THREE.PlaneGeometry(80,80),
+  new THREE.MeshLambertMaterial({color:0xccd6cf}));
+ground.rotation.x=-Math.PI/2; ground.position.y=-0.32; ground.receiveShadow=true;
+scene.add(ground);
+
+// 房間標籤(canvas sprite)
+function label(txt,x,yp,h){
+  const cv=document.createElement('canvas'); cv.width=256; cv.height=128;
+  const ctx=cv.getContext('2d');
+  ctx.font='bold 64px sans-serif'; ctx.fillStyle='#b03a2e';
+  ctx.textAlign='center'; ctx.fillText(txt,128,80);
+  const sp=new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(cv),
+    transparent:true,depthTest:false}));
+  sp.scale.set(1.6,0.8,1); sp.position.set(x,h||1.9,yp); root.add(sp);
+}
+label('A',14.4,1.9);label('A-W',10.6,1.9);label('B',15.0,5.8);label('C',14.5,8.2);
+label('D',10.6,4.5);label('LV',6.2,7.6);label('DN',10.8,8.2);label('K',11.9,10.8);
+label('T',4.5,3.4);label('B1',14.9,4.2);label('B3',9.7,10.8);
+
+// 168cm 人型(比例參考)
+function person(x,yp,rotY){
+  const g=new THREE.Group();
+  const mB=new THREE.MeshLambertMaterial({color:0x3d6b9e});
+  const mS=new THREE.MeshLambertMaterial({color:0xd9b38c});
+  // 腿 0–0.85
+  [[-0.09],[0.09]].forEach(o=>{
+    const leg=new THREE.Mesh(new THREE.CylinderGeometry(0.055,0.06,0.85,10),mB);
+    leg.position.set(o[0],0.425,0); leg.castShadow=true; g.add(leg);
+  });
+  // 軀幹 0.85–1.46
+  const torso=new THREE.Mesh(new THREE.CylinderGeometry(0.14,0.165,0.61,12),mB);
+  torso.position.y=1.155; torso.castShadow=true; g.add(torso);
+  // 手臂
+  [[-0.225],[0.225]].forEach(o=>{
+    const arm=new THREE.Mesh(new THREE.CylinderGeometry(0.045,0.05,0.55,8),mB);
+    arm.position.set(o[0],1.17,0); arm.castShadow=true; g.add(arm);
+  });
+  // 頭 頂=1.68
+  const head=new THREE.Mesh(new THREE.SphereGeometry(0.11,14,12),mS);
+  head.position.y=1.57; head.castShadow=true; g.add(head);
+  // 168cm 標線
+  const cv2=document.createElement('canvas'); cv2.width=256; cv2.height=64;
+  const c2=cv2.getContext('2d');
+  c2.font='bold 40px sans-serif'; c2.fillStyle='#2c3e50';
+  c2.textAlign='center'; c2.fillText('168cm',128,44);
+  const sp=new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(cv2),
+    transparent:true,depthTest:false}));
+  sp.scale.set(0.9,0.22,1); sp.position.y=1.86; g.add(sp);
+  g.position.set(x,0,yp); g.rotation.y=rotY||0;
+  root.add(g);
+}
+person(4.75,8.5,-Math.PI/2); // 站在客廳西側走道,面向室內
+
+// 置中
+root.position.set(-8.65,0,-6.4);
+
+// ===== 自製軌道控制(拖曳/雙指縮放)=====
+let theta=-0.7, phi=1.05, dist=22, target=new THREE.Vector3(0,1.2,0);
+function updateCam(){
+  phi=Math.max(0.08,Math.min(1.52,phi));
+  dist=Math.max(3,Math.min(60,dist));
+  camera.position.set(
+    target.x+dist*Math.sin(phi)*Math.sin(theta),
+    target.y+dist*Math.cos(phi),
+    target.z+dist*Math.sin(phi)*Math.cos(theta));
+  camera.lookAt(target);
+}
+let drag=false,px=0,py=0,pinch=0;
+const cv=renderer.domElement;
+cv.addEventListener('pointerdown',e=>{drag=true;px=e.clientX;py=e.clientY;});
+addEventListener('pointerup',()=>drag=false);
+addEventListener('pointermove',e=>{
+  if(!drag)return;
+  theta-=(e.clientX-px)*0.008; phi-=(e.clientY-py)*0.006;
+  px=e.clientX;py=e.clientY;updateCam();
+});
+cv.addEventListener('wheel',e=>{dist*=(1+e.deltaY*0.001);updateCam();},{passive:true});
+cv.addEventListener('touchmove',e=>{
+  if(e.touches.length===2){
+    const d=Math.hypot(e.touches[0].clientX-e.touches[1].clientX,
+                       e.touches[0].clientY-e.touches[1].clientY);
+    if(pinch)dist*=pinch/d; pinch=d; updateCam();
+  }
+},{passive:true});
+cv.addEventListener('touchend',()=>pinch=0);
+
+function setView(v){
+  if(v==='top'){theta=0;phi=0.09;dist=20;target.set(0,0,0);}
+  if(v==='bird'){theta=-0.7;phi=1.0;dist=22;target.set(0,1.2,0);}
+  if(v==='lv'){theta=Math.PI*0.62;phi=1.45;dist=5.5;target.set(-2.5,1.4,0.8);}
+  updateCam();
+}
+updateCam();
+
+addEventListener('resize',()=>{
+  camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth,innerHeight);
+});
+(function anim(){requestAnimationFrame(anim);renderer.render(scene,camera);})();
+</script>
+</body>
+</html>
