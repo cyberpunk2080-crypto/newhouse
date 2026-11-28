@@ -1,0 +1,4 @@
+youtube-transcript-api>=1.0
+yt-dlp>=2025.1.1
+# 下面這行是「沒有字幕時改用語音辨識」才需要，可視需求安裝
+faster-whisper>=1.1
